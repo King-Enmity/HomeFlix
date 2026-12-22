@@ -312,6 +312,12 @@ This is a development baseline, not a production release. HomeFlix's original in
 
 The local Python HTTP server is intended for trusted local evaluation. Sessions expire and are lost when HomeFlix restarts. Before remote access, add TLS, secure cookies, login throttling, a production-grade HTTP server, audit logs and further authorization/security review.
 
+### Consumer experience
+
+HomeFlix uses a distinct cinema-inspired interface with a featured title from your Jellyfin library, real artwork, title metadata, scrolling shelves, Continue Watching and a dedicated player. Use the left/right arrow keys within a shelf to navigate titles and Enter to select one. The Manage menu keeps Downloads and Setup separate from the household viewing interface and is shown only to administrators.
+
+Playback is direct in the browser, with native playback controls, ten-second seek buttons, full screen when supported, and progress reporting to Jellyfin. Unsupported codecs, transcoding, audio/subtitle selection and native TV apps still rely on Jellyfin. HomeFlix does not yet provide custom recommendations, profile management, or a native smart-TV client.
+
 ### Test locally
 
 ```sh
