@@ -2,7 +2,7 @@
 
 **Your media. Your server. Your rules.**
 
-HomeFlix is an original, Docker-hosted streaming frontend and media management platform. This is **v0.2 development**, intended for local evaluation on a workstation. Jellyfin provides the media engine, while existing applications provide specialized discovery, automation, subtitles and downloads.
+HomeFlix is an original, Docker-hosted streaming frontend and media management platform. This is **v0.3 development**, intended for local evaluation on a workstation. Jellyfin provides the media engine, while existing applications provide specialized discovery, automation, subtitles and downloads.
 
 ## Start
 
@@ -34,9 +34,37 @@ Docker starts the services and creates storage directories automatically. Users 
 4. **Prowlarr**: Configure permitted indexers, connect Sonarr at `http://sonarr:8989` and Radarr at `http://radarr:7878` using each application's API key. Enter `http://prowlarr:9696` as the Prowlarr server URL when needed. Do not configure sources that distribute content without authorization.
 5. **Seerr**: Complete the first-run wizard at http://localhost:5055, using Jellyfin admin authentication and `http://jellyfin:8096`. Enable the libraries from step 1. Add the Sonarr and Radarr servers via their internal addresses, with their API keys and desired default roots/profiles.
 6. **Bazarr (optional)**: Configure authentication, connect Sonarr and Radarr using those same internal URLs, select permitted subtitle providers, preferences and language profiles.
-7. **HomeFlix**: Go to Setup. Enter the API keys for Seerr, Radarr, Sonarr and optionally Prowlarr (from each application's settings). Keys are validated against each service and stored in the private HomeFlix state volume, never in Git or returned to the browser.
+7. **HomeFlix**: Go to Setup. Use the automatic key import command below or enter API keys manually. Keys are validated against each service and stored in the private HomeFlix state volume, never in Git or returned to the browser.
 
 For all container-to-container settings, use the Docker service name, **not localhost**. Host ports may be customized, but internal ports remain fixed except qBittorrent (its internal web port matches QBITTORRENT_PORT). If you use HomeFlix from another device, administration links may be unreachable by design; configure from the Docker host.
+
+## Automatically connect API keys
+
+Once Sonarr, Radarr, Prowlarr and Seerr have started and their initial account setup is done, run this from the HomeFlix repository in PowerShell or a Linux terminal:
+
+```sh
+docker compose --profile tools run --rm --build --no-deps key-import
+```
+
+An isolated one-shot container reads the already-generated keys from Sonarr/Radarr/Prowlarr's `config.xml` and Seerr's `settings.json`. The configuration volumes are read-only, no Docker socket or elevated privileges are needed, and no keys are printed or generated. Each key is tested against its service API before being saved to the private HomeFlix state volume. It does not restart your services or edit their configurations. Existing keys are preserved when a service cannot be verified. Invalid or incomplete imports return a nonzero exit status; you can finish setup and rerun it safely.
+
+If you're using a NAS overlay, you can use the same command with the corresponding `-f compose.yaml -f compose.nas*.yaml` options before `--profile tools`. Use the actual overlay filename, not the literal wildcard.
+
+Open HomeFlix → Setup and click **Refresh connection checks**. The wizard displays which integrations are connected. If the helper cannot read a service's config (e.g. a custom UID/GID), a settings file has not appeared yet, or an upstream app has changed its configuration format, use manual entry instead. There is no reason to create new keys or rotate existing ones just for HomeFlix.
+
+| Service | Manual key location | Where it's used |
+| --- | --- | --- |
+| Sonarr | http://localhost:8989 → Settings → General → Security → API Key | HomeFlix, Prowlarr, Seerr and Bazarr |
+| Radarr | http://localhost:7878 → Settings → General → Security → API Key | HomeFlix, Prowlarr, Seerr and Bazarr |
+| Prowlarr | http://localhost:9696 → Settings → General → Security → API Key | HomeFlix |
+| Seerr | http://localhost:5055 → Settings → General → API Key | HomeFlix |
+| Jellyfin | No key needed | Sign in using Jellyfin username/password |
+| qBittorrent | No key needed | Local username/password for Sonarr and Radarr |
+| Bazarr | No Bazarr key needed for HomeFlix | Uses Sonarr and Radarr keys |
+
+For the *arr apps, enable Show Advanced in Settings if the API Key field is hidden. Copy the existing key, not the account password, and paste it into the matching HomeFlix Setup connection form; click **Test & connect**. The UI also links directly to the respective settings pages.
+
+The import **only connects HomeFlix to these services**. Prowlarr, Seerr and Bazarr still need their own Sonarr/Radarr connections set in their native UIs; use the same keys from the table above. Sonarr/Radarr still require the qBittorrent account, root folders, profiles and authorized media sources. The optional YouTube Data API is an external Google Cloud key and cannot be generated by this local importer. Treat all API keys as passwords.
 
 ## Services
 
@@ -202,7 +230,7 @@ docker compose config --quiet
 docker compose up -d --build
 ```
 
-Mock HTTP integration tests verify Jellyfin login, administrator access, library browsing, video queue submission, integration key management, Seerr request validation, combined queues, setup progress persistence, NAS path validation and mocked Jellyfin library creation, static assets and health. No live Docker daemon was available at implementation time; verify image builds, first-run services, actual playback, requests, imports, permissions and live API compatibility on your workstation.
+Mock HTTP integration tests and key import tests verify safe config parsing, key validation, partial imports and secret-free output, Jellyfin login, administrator access, library browsing, video queue submission, integration key management, Seerr request validation, combined queues, setup progress persistence, NAS path validation and mocked Jellyfin library creation, static assets and health. No live Docker daemon was available at implementation time; verify image builds, first-run services, actual playback, requests, imports, permissions and live API compatibility on your workstation.
 
 ## Branch policy
 

@@ -51,6 +51,25 @@ services:
       - app_state:/state
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+  key-import:
+    profiles: ["tools"]
+    build: .
+    user: "${PUID:-1000}:${PGID:-1000}"
+    init: true
+    command: ["python", "-u", "import_keys.py"]
+    environment:
+      STATE_PATH: /state
+    volumes:
+      - app_state:/state
+      - sonarr_config:/service-config/sonarr:ro
+      - radarr_config:/service-config/radarr:ro
+      - prowlarr_config:/service-config/prowlarr:ro
+      - seerr_config:/service-config/seerr:ro
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    healthcheck:
+      disable: true
   jellyfin:
     image: jellyfin/jellyfin:${JELLYFIN_TAG:-latest}
     restart: unless-stopped

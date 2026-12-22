@@ -1,6 +1,11 @@
 """HomeFlix: local, Jellyfin-backed video library and acquisition queue."""
 import os, re, json, time, secrets, sqlite3, threading, subprocess, shutil, tempfile, socket
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+try:
+    import fcntl
+except ImportError:  # Host-side unit tests on Windows only; Docker runs Linux.
+    fcntl = None
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, urlencode, quote, parse_qs
@@ -78,18 +83,44 @@ def settings():
     try: return json.loads(path.read_text())
     except FileNotFoundError: return {}
 
-def set_key(service, token):
+def validate_key(service, token):
     if service not in KEY_SERVICES: raise Invalid("Unsupported service.")
     if not isinstance(token,str) or len(token)>256 or any(ord(c)<33 or ord(c)>126 for c in token):
         raise Invalid("Invalid API key.")
-    with SETTINGS_LOCK:
+
+@contextmanager
+def integration_file_lock():
+    # The importer is a separate, short-lived container sharing /state.
+    # Serialize read-modify-write operations across Linux container processes.
+    fd=os.open(STATE/".integrations.lock",os.O_CREAT|os.O_RDWR,0o600)
+    try:
+        if fcntl: fcntl.flock(fd,fcntl.LOCK_EX)
+        yield
+    finally:
+        if fcntl: fcntl.flock(fd,fcntl.LOCK_UN)
+        os.close(fd)
+
+def store_keys(updates):
+    for service,token in updates.items(): validate_key(service,token)
+    if not updates: return
+    with SETTINGS_LOCK, integration_file_lock():
         keys=settings()
-        if token: keys[service]=token
-        else: keys.pop(service,None)
+        for service,token in updates.items():
+            if token: keys[service]=token
+            else: keys.pop(service,None)
         fd,name=tempfile.mkstemp(dir=STATE,prefix=".integrations-")
-        with os.fdopen(fd,"w") as f: json.dump(keys,f)
-        os.chmod(name,0o600)
-        os.replace(name,STATE/"integrations.json")
+        try:
+            with os.fdopen(fd,"w") as f:
+                json.dump(keys,f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(name,0o600)
+            os.replace(name,STATE/"integrations.json")
+        finally:
+            if os.path.exists(name): os.unlink(name)
+
+def set_key(service, token):
+    store_keys({service:token})
 
 def service_api(service,path,params=None,data=None,key=None):
     if service not in KEY_SERVICES: raise Invalid("Unsupported integration.")
