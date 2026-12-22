@@ -2,7 +2,7 @@
 
 **Your media. Your server. Your rules.**
 
-HomeFlix is an original, Docker-hosted streaming frontend and media management platform. This is **v0.1 development**, intended for local evaluation on a workstation. Jellyfin provides the media engine, while existing applications provide specialized discovery, automation, subtitles and downloads.
+HomeFlix is an original, Docker-hosted streaming frontend and media management platform. This is **v0.2 development**, intended for local evaluation on a workstation. Jellyfin provides the media engine, while existing applications provide specialized discovery, automation, subtitles and downloads.
 
 ## Start
 
@@ -26,9 +26,9 @@ Open **http://localhost:8080**. The containers may take several minutes to start
 
 ### First-run setup
 
-Docker starts the services and creates storage directories automatically. Users still need to configure the upstream services one time. The HomeFlix **Setup** page provides step-by-step instructions and service links after signing in.
+Docker starts the services and creates storage directories automatically. Users still need to configure the upstream services one time. The HomeFlix **Setup** wizard opens automatically for administrators after sign-in until all steps have been completed or skipped. It remembers progress in the server database and includes service links, exact connection values, API-key tests, default library creation, and NAS setup.
 
-1. **Jellyfin**: Open http://localhost:8096, create your administrator account, and add Movies (`/data/media/movies`), Shows (`/data/media/tv`), and Home Videos (`/data/media/videos`). Finish the startup wizard. Sign in to HomeFlix using this Jellyfin account.
+1. **Jellyfin**: Open http://localhost:8096, create your administrator account, and add Movies (`/data/media/movies`), Shows (`/data/media/tv`), and Home Videos (`/data/media/videos`). Finish the startup wizard. You may skip adding libraries in the Jellyfin wizard and create them in HomeFlix with one click instead. Sign in to HomeFlix using this Jellyfin account.
 2. **qBittorrent**: Open http://localhost:8081. The default user is `admin`; find its initial temporary password with `docker compose logs qbittorrent`. Change the password. Set the default save path to `/data/downloads` and optional incomplete path to `/data/downloads/incomplete`. Use only sources you have permission to acquire.
 3. **Sonarr and Radarr**: Open their interfaces, configure authentication, set a quality profile and add root folders `/data/media/tv` and `/data/media/movies` respectively. Configure qBittorrent as a download client, using hostname `qbittorrent`, port `8081` (or the value of QBITTORRENT_PORT), the credentials from step 2, and separate categories (e.g. `tv` and `movies`). Enable completed-download handling. Keep the same /data paths for all services.
 4. **Prowlarr**: Configure permitted indexers, connect Sonarr at `http://sonarr:8989` and Radarr at `http://radarr:7878` using each application's API key. Enter `http://prowlarr:9696` as the Prowlarr server URL when needed. Do not configure sources that distribute content without authorization.
@@ -57,7 +57,92 @@ For all container-to-container settings, use the Docker service name, **not loca
 - **Films / Series / Videos:** browse and search Jellyfin, select episodes, and play directly in the browser. Unsupported codecs, transcoding, subtitle and alternate audio selection are handled by the Jellyfin fallback.
 - **Discover:** administrators can search the Seerr catalog and submit movie or selected-season requests using the configured administrative API key. Seerr sends approved requests to Sonarr/Radarr; those services perform acquisition/import according to your existing authorized provider and client settings. Non-administrators use the direct Seerr link to request titles under their own permissions. HomeFlix also supports open-license Internet Archive search and optional authorized YouTube video import.
 - **Downloads:** administrators see separate Sonarr and Radarr active queues and the persistent HomeFlix video import queue. Use Scan Library to request a Jellyfin scan; automatic detection depends on Jellyfin configuration.
-- **Setup:** guided configuration, service reachability, API verification and links to upstream applications. It is not yet a fully automated configuration wizard.
+- **Setup:** an eight-step persistent first-run wizard, service reachability, API-key verification, one-click local library creation, read-only NAS library creation, and links to upstream applications. Upstream account creation and detailed configuration still happen in their native interfaces.
+
+## Existing movies on a NAS (Windows or Linux)
+
+Jellyfin reads media files directly from a mounted filesystem. HomeFlix supports **three optional NAS overlays** and always mounts the existing library **read-only** at `/nas/media` in Jellyfin. The original storage and new downloads stay separate, and the Jellyfin database/cache remain on local Docker volumes.
+
+Choose exactly **one** method. If you already have a working deployment, pull the new code on the Development branch; the Compose project name and existing volumes are unchanged.
+
+### Windows Docker Desktop: SMB share
+
+Use Linux containers. On the NAS, create a dedicated user with read-only access to your media share. In PowerShell, in the HomeFlix repository, create a private .env if one does not exist:
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+Set the following (examples only; replace with your NAS details):
+
+```dotenv
+NAS_HOST=192.168.1.10
+NAS_SHARE=Media
+NAS_SMB_USER=homeflix_reader
+NAS_SMB_PASSWORD='your-private-password'
+NAS_SMB_VERSION=3.0
+```
+
+NAS_SHARE is the SMB share name, not a Windows drive letter or full UNC path. For example, if File Explorer opens `\\192.168.1.10\Media`, use the host and share values shown above. If the share contains both Movies and TV, select the separate folders later in HomeFlix.
+
+Start the stack using the SMB overlay:
+
+```sh
+docker compose -f compose.yaml -f compose.nas-smb.yaml up -d --build
+```
+
+Docker's local CIFS volume driver requires kernel support and NAS connectivity from the Docker daemon/VM. This method is intended for Linux containers on Windows Docker Desktop and Linux Engine; actual support depends on the backend and network. A mapped Windows drive alone may not be accessible from the Docker daemon. If direct SMB fails, try the existing-folder option below using a Docker-accessible mount, or run Docker on Linux.
+
+**Security:** the direct SMB driver's volume options include your NAS username/password and can be inspected by Docker administrators. Never share your .env, volume inspect output, or expanded Compose configuration. Use a read-only, restricted account, or mount the share on the host with protected credentials and use the bind option. Passwords containing commas are not supported by this comma-separated driver configuration; use a host mount in that case. Do not commit any credentials.
+
+### Windows or Linux: already-mounted NAS folder
+
+Mount the NAS at a local directory accessible to the Docker daemon. On Linux this can be an authenticated CIFS or NFS mount at `/mnt/nas/media`. On Windows, use a folder that Docker Desktop can actually access (a local folder such as `C:/Media` is supported for existing files; a network/mapped folder is backend-dependent). Verify the source exists and contains your media before starting. No directory will be created if the source path is missing.
+
+Set in .env, choosing the correct path:
+
+```dotenv
+# Windows example:
+NAS_MEDIA_PATH=C:/Media
+# Linux example (use instead on Linux):
+# NAS_MEDIA_PATH=/mnt/nas/media
+```
+
+```sh
+docker compose -f compose.yaml -f compose.nas.yaml up -d --build
+```
+
+Mount the share before starting Docker and keep it online. To move from Windows to Linux, mount the NAS on the Linux host, change the host path, and reuse the same container path (/nas/media). Migrate Jellyfin configuration and other Docker volumes separately if you want to retain their accounts/library metadata.
+
+### Linux / supported Docker: NFSv4
+
+Enable NFS on the NAS, grant the Docker daemon's actual network address access to the export, and use a read-only export if possible. Set:
+
+```dotenv
+NAS_HOST=192.168.1.10
+NAS_EXPORT=/volume1/Media
+```
+
+```sh
+docker compose -f compose.yaml -f compose.nas-nfs.yaml up -d --build
+```
+
+The actual NFS export path depends on your NAS. Docker must support NFSv4 and be able to reach it. Do not mount more than one overlay concurrently.
+
+### Verify and add movies
+
+After the stack starts, open http://localhost:8080, sign in as a Jellyfin administrator, select **Setup → NAS library** and refresh checks. When Jellyfin reports the NAS as accessible, choose the folder containing your movies (for example `/nas/media/Movies`) and the Movies library type. Click **Add NAS library**. Jellyfin will scan the share and the movies will appear in the HomeFlix film library when scanning completes. For a more deeply nested path, use Jellyfin Dashboard → Libraries → Add Media Library manually.
+
+To troubleshoot the SMB variant, verify the container can list the path:
+
+```sh
+docker compose -f compose.yaml -f compose.nas-smb.yaml exec jellyfin ls -la /nas/media
+```
+
+For bind/NFS variants, substitute the respective overlay filename. If the NAS is disconnected, do not scan or start maintenance tasks until it is reachable. Avoid creating a library over an empty or stale host mount; an unreachable NAS can cause Jellyfin library entries to disappear. Keep using the same overlay for future starts, updates and diagnostics. Existing Docker named volume options are retained; after changing direct NAS credentials/export, stop the stack and recreate **only** the dedicated external NAS volume (not the media or config volumes), or use a host bind mount. Never run `down -v`.
+
+The NAS overlay is deliberately a playback-only existing library. Sonarr, Radarr, HomeFlix imports and qBittorrent still use the writable /data media volume. Storing **new downloads** on the NAS requires a separately configured writable location and permissions; do not use the read-only library as an automation root.
 
 ## Storage
 
@@ -104,7 +189,7 @@ docker compose down
 
 ## Current limitations
 
-This is a development baseline, not a production release. HomeFlix's original interface uses Jellyfin as the video backend; Plex support is a future adapter. The initial setup requires connecting each upstream service in its UI. API integrations provide limited administrative search, request, queue and health features; full account-aware Seerr permissions, automation of all setup, request approvals within HomeFlix, provider configuration, retry/cancel jobs, adaptive streaming, smart TV/mobile apps, and production hardening are not implemented yet.
+This is a development baseline, not a production release. HomeFlix's original interface uses Jellyfin as the video backend; Plex support is a future adapter. The wizard guides setup, but creating upstream accounts and configuring download clients, providers and Seerr service settings still require manual actions in the respective app UIs. API integrations provide limited administrative search, request, queue and health features; full account-aware Seerr permissions, automation of all setup, request approvals within HomeFlix, provider configuration, retry/cancel jobs, adaptive streaming, smart TV/mobile apps, and production hardening are not implemented yet.
 
 The local Python HTTP server is intended for trusted local evaluation. Sessions expire and are lost when HomeFlix restarts. Before remote access, add TLS, secure cookies, login throttling, a production-grade HTTP server, audit logs and further authorization/security review.
 
@@ -117,7 +202,7 @@ docker compose config --quiet
 docker compose up -d --build
 ```
 
-Mock HTTP integration tests verify Jellyfin login, administrator access, library browsing, video queue submission, integration key management, Seerr request validation, combined queues, static assets and health. No live Docker daemon was available at implementation time; verify image builds, first-run services, actual playback, requests, imports, permissions and live API compatibility on your workstation.
+Mock HTTP integration tests verify Jellyfin login, administrator access, library browsing, video queue submission, integration key management, Seerr request validation, combined queues, setup progress persistence, NAS path validation and mocked Jellyfin library creation, static assets and health. No live Docker daemon was available at implementation time; verify image builds, first-run services, actual playback, requests, imports, permissions and live API compatibility on your workstation.
 
 ## Branch policy
 

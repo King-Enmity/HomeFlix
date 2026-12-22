@@ -1,0 +1,21 @@
+# Direct SMB/CIFS volume, read-only. Docker daemon needs CIFS support.
+# Docker volume metadata contains credentials; use only a dedicated read-only NAS account.
+services:
+  jellyfin:
+    volumes:
+      - type: volume
+        source: nas_smb
+        target: /nas/media
+        read_only: true
+        volume:
+          nocopy: true
+  homeflix:
+    environment:
+      NAS_ENABLED: "true"
+volumes:
+  nas_smb:
+    driver: local
+    driver_opts:
+      type: cifs
+      device: "//${NAS_HOST:?Set NAS_HOST}/${NAS_SHARE:?Set NAS_SHARE}"
+      o: "addr=${NAS_HOST},username=${NAS_SMB_USER:?Set NAS_SMB_USER},password=${NAS_SMB_PASSWORD:?Set NAS_SMB_PASSWORD},vers=${NAS_SMB_VERSION:-3.0},ro,file_mode=0444,dir_mode=0555"

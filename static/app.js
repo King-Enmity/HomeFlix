@@ -13,7 +13,7 @@ function poster(item,discovery=false){const title=item.Name||item.title;const sr
 function section(title,items){if(!items.length)return null;return E('section',{},E('div',{class:'section-title'},E('h2',{},title)),E('div',{class:'shelf'},items.map(x=>poster(x))))}
 function notice(title,msg){return E('div',{class:'empty'},E('strong',{},title),E('p',{},msg))}
 function setView(view){current=view;location.hash=view;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.dataset.view===view);render()}
-async function start(){user=await api('me');$('#nav').hidden=false;$('#account').hidden=false;$('#jobsnav').hidden=!user.admin;$('#setupnav').hidden=!user.admin;$('#username').textContent=user.name;setView(['movies','tv','videos','discover','jobs','setup'].includes(location.hash.slice(1))?location.hash.slice(1):'home')}
+async function start(){user=await api('me');$('#nav').hidden=false;$('#account').hidden=false;$('#jobsnav').hidden=!user.admin;$('#setupnav').hidden=!user.admin;$('#username').textContent=user.name;const route=location.hash.slice(1);let pending=false;if(user.admin){try{pending=!(await api('onboarding')).finished}catch{}}setView(pending?'setup':['movies','tv','videos','discover','jobs','setup'].includes(route)?route:'home')}
 async function render(){const g=++generation;app.replaceChildren(E('p',{},'Loading…'));try{
 if(current==='home'){const data=await api('items?limit=100'),items=data.Items||[];let resume=[];try{resume=(await api('resume')).Items||[]}catch{}if(g!==generation)return;const featured=items[0];const hero=E('div',{class:'hero'},featured&&featured.BackdropImageTags?.length?E('img',{class:'backdrop',src:'/api/image/'+featured.Id+'?type=backdrop',alt:'',on:{error:e=>e.target.remove()}}):null,E('div',{class:'hero-copy'},E('p',{class:'kicker'},featured?'FROM YOUR COLLECTION':'YOUR PERSONAL CINEMA'),E('h1',{},featured?featured.Name:'Your screen. Your stories.'),E('p',{},featured?(featured.Overview||'Ready to watch in your personal collection.'):'Everything you love, in one place. Add a library in Jellyfin or discover a video to bring home.'),E('div',{class:'hero-actions'},button(featured?'View title':'Explore available media',()=>featured?detail(featured.Id):setView('discover'),'primary'),button('Jellyfin setup',()=>window.open(jfUrl(),'_blank','noopener')))));app.replaceChildren(hero,...[section('Continue watching',resume),section('Recently added',items.slice(0,20)),section('Films',items.filter(i=>i.Type==='Movie').slice(0,20)),section('Series',items.filter(i=>i.Type==='Series').slice(0,20)),section('Videos',items.filter(i=>i.Type==='Video').slice(0,20))].filter(Boolean));if(!items.length)app.append(notice('Your library is empty','In Jellyfin, add Movies (/data/media/movies), Shows (/data/media/tv) and Home Videos (/data/media/videos). Then scan your library.'));return}
 if(['movies','tv','videos'].includes(current)){const type={movies:'Movie',tv:'Series',videos:'Video'}[current];const title={movies:'Films',tv:'Series',videos:'Videos'}[current];const input=E('input',{placeholder:'Search '+title.toLowerCase()+'…',type:'search'}),results=E('div',{class:'grid'}),form=E('form',{class:'toolbar'},E('label',{},'Search your library',input),E('button',{class:'primary',type:'submit'},'Search'));app.replaceChildren(E('h1',{},title),form,results);let request=0;const load=async()=>{const r=++request;try{const v=await api('items?type='+type+'&limit=200&q='+encodeURIComponent(input.value));if(g!==generation||r!==request)return;results.replaceChildren(...(v.Items||[]).map(x=>poster(x)));if(!v.Items?.length)results.append(notice('Nothing found','Try another search or add media.'))}catch(e){results.replaceChildren(notice('Unable to load',e.message))}};form.onsubmit=e=>{e.preventDefault();load()};load();return}
@@ -31,24 +31,97 @@ async function jobs(g){
  for(const service of arr){app.append(E('h2',{},service.service==='sonarr'?'Sonarr · Series':'Radarr · Films'),E('div',{class:'jobs'},service.error?notice('Queue unavailable',service.error):service.items.length?service.items.map(j=>row(j.title,service.service,j.size>0?Math.round(100*(1-j.left/j.size))+'% · '+j.message:j.message,j.status)):notice('No active downloads','Requests and active imports appear here.')))}
  app.append(E('h2',{},'Video imports'),E('div',{class:'jobs'},v.length?v.map(j=>row(j.title,j.source+' · '+j.category,j.message,j.status)):notice('Nothing in the queue','Discover an authorized video to start.')));
 }
+let wizardStep=null;
 const setupSteps=[
- ['1. Media library','Finish Jellyfin setup and create Movies, Shows and Home Videos libraries using /data/media/movies, /data/media/tv and /data/media/videos.'],
- ['2. Download client','Open qBittorrent. Set a permanent password and /data/downloads as the default save path.'],
- ['3. Media automation','Set Sonarr root to /data/media/tv and Radarr root to /data/media/movies. Connect your authorized download client using internal host qbittorrent and its configured port.'],
- ['4. Indexers & subtitles','Connect Prowlarr to Sonarr and Radarr using their internal service names and API keys. Configure only authorized sources. Optionally configure Bazarr.'],
- ['5. Requests','Complete Seerr setup using http://jellyfin:8096, http://sonarr:8989 and http://radarr:7878. Set your default servers, profiles and roots.'],
- ['6. Connect HomeFlix','Enter service API keys below. They remain on this server and are never returned to the browser.']
+ ['jellyfin','Jellyfin','Account and local libraries',[
+  'Open Jellyfin, select your language, choose a server name, and create a local administrator username and password. No cloud account is required.',
+  'Complete the first-run wizard. You can skip its library creation and add the default folders below.',
+  'HomeFlix uses your Jellyfin account. Add household users in Jellyfin Dashboard → Users.'
+ ]],
+ ['nas','NAS library','Existing media',[
+  'Attach an existing NAS share or mounted folder. Jellyfin reads it at /nas/media without copying or modifying your movies.',
+  'Choose a folder and library type below, then ask Jellyfin to add and scan it. This step is optional.'
+ ]],
+ ['qbittorrent','qBittorrent','Download client',[
+  'Open qBittorrent. The initial username is admin; run the command below to find the temporary password.',
+  'Go to Tools → Options → Web UI and choose a permanent username and password. Save and sign in again.',
+  'Go to Tools → Options → Downloads and set the default save path below; optionally use /data/downloads/incomplete for incomplete files.'
+ ],[['Initial password command','docker compose logs qbittorrent'],['Save path','/data/downloads']]],
+ ['sonarr','Sonarr','TV management',[
+  'Open Sonarr and create a local username and password using Forms authentication. Keep authentication enabled.',
+  'Settings → Media Management → Root Folders: add the TV root below. Review Settings → Profiles for your preferred quality.',
+  'Settings → Download Clients → + → qBittorrent: enter the host, port, username/password you created, and tv category. Test and Save.',
+  'Settings → General → Security: copy the API key and connect HomeFlix below.'
+ ],[['TV root','/data/media/tv'],['Download client hostname','qbittorrent'],['Category','tv']]],
+ ['radarr','Radarr','Movie management',[
+  'Open Radarr and create a local username and password using Forms authentication.',
+  'Settings → Media Management → Root Folders: add the movie root below. Choose your quality profile.',
+  'Settings → Download Clients → + → qBittorrent: enter the host, port and login from qBittorrent. Use the movies category, Test and Save.',
+  'Settings → General → Security: copy the API key and connect HomeFlix below.'
+ ],[['Movie root','/data/media/movies'],['Download client hostname','qbittorrent'],['Category','movies']]],
+ ['prowlarr','Prowlarr','Source management',[
+  'Open Prowlarr and create a local Forms authentication username/password.',
+  'Settings → Apps: add Sonarr and Radarr using their internal URLs and each app’s API key. Test and Save each.',
+  'Configure only authorized indexers. Account and API credentials, if required, come from your chosen providers.',
+  'Settings → General → Security: copy the Prowlarr API key and connect HomeFlix below.'
+ ],[['Prowlarr server','http://prowlarr:9696'],['Sonarr server','http://sonarr:8989'],['Radarr server','http://radarr:7878']]],
+ ['seerr','Seerr','Discovery and requests',[
+  'Open Seerr. Choose Jellyfin as your media server. Enter the internal Jellyfin address and sign in with your Jellyfin administrator account. Enter your email if requested; no external streaming account is needed.',
+  'Enable and sync your movie and TV libraries. Household users can use their own Jellyfin account if Seerr allows them.',
+  'Settings → Services: add Radarr and Sonarr, mark each Default, enter the hostname, port and API key. Test, select the quality profile and root folder, and Save.',
+  'Settings → General: copy Seerr’s API key and connect HomeFlix below.'
+ ],[['Jellyfin server','http://jellyfin:8096'],['Sonarr host / port','sonarr / 8989'],['Radarr host / port','radarr / 7878'],['Movie root','/data/media/movies'],['TV root','/data/media/tv']]],
+ ['bazarr','Bazarr','Optional subtitles',[
+  'Open Bazarr and enable authentication under Settings → General. Create local credentials.',
+  'In Settings → Sonarr and Radarr, enter the internal hosts, ports and API keys. Test and Save.',
+  'Configure preferred subtitle languages and permitted providers. This step is optional.'
+ ],[['Sonarr host / port','sonarr / 8989'],['Radarr host / port','radarr / 7878']]]
 ];
+function codeValue(label,value){return E('label',{class:'copy-value'},label,E('input',{readonly:'',value,'aria-label':label,on:{focus:e=>e.target.select()}}))}
+function connectionCard(s,g){
+ const status=s.connected?'Connected':s.reachable?(s.configured?'Check key':'Running'):'Unavailable';
+ const card=E('div',{class:'service-card'},E('div',{class:'service-head'},E('h3',{},s.name+' connection'),E('span',{class:'status '+(s.connected?'complete':'')},status)));
+ const field=E('input',{type:'password',placeholder:s.configured?'Replace saved API key':'Paste API key',autocomplete:'off'}),message=E('p',{class:'error'}),form=E('form',{class:'downloadform'},E('label',{},'API key',field),E('button',{type:'submit',class:'primary'},'Test & connect'),message);
+ form.onsubmit=async e=>{e.preventDefault();const b=$('button',form);b.disabled=true;try{if(!field.value.trim())throw Error('Enter a key.');await api('integration',{service:s.id,key:field.value.trim()});toast(s.name+' connected');if(g===generation)render()}catch(e){message.textContent=e.message;b.disabled=false}};
+ card.append(form);if(s.configured)card.append(button('Disconnect',async()=>{if(confirm('Remove this key?')){try{await api('integration',{service:s.id,key:''});render()}catch(e){toast(e.message)}}}));
+ return card
+}
+function libraryForm(kind,path,g){
+ const message=E('p',{class:'error'});const b=button('Add library',async()=>{b.disabled=true;try{const r=await api('add-library',{type:kind,path});toast(r.existing?'Folder already added.':'Library added; Jellyfin is scanning.');if(g===generation)render()}catch(e){message.textContent=e.message;b.disabled=false}},'primary');
+ return E('div',{class:'library-row'},codeValue(kind==='movies'?'Movies':kind==='tvshows'?'TV shows':'Videos',path),b,message)
+}
+function nasPanel(nas,g){
+ const root=E('div',{class:'nas-panel'});
+ if(!nas.enabled){const mode=E('select',{'aria-label':'NAS connection method'},E('option',{value:'smb'},'SMB · Windows or Linux'),E('option',{value:'bind'},'Already mounted folder'),E('option',{value:'nfs'},'NFSv4 · Linux / supported Docker'));const guide=E('div',{class:'nas-guide'});
+ const options={
+ smb:['compose.nas-smb.yaml','NAS_HOST=192.168.1.10\nNAS_SHARE=Media\nNAS_SMB_USER=homeflix_reader\nNAS_SMB_PASSWORD=your-private-password','Use a read-only SMB account. Docker must support CIFS. Docker volume metadata contains the credentials; keep .env private and consider a host mount instead.'],
+ bind:['compose.nas.yaml','NAS_MEDIA_PATH=C:/Media','Mount the NAS on the host first. Use a Docker-accessible folder, e.g. C:/Media on Windows or /mnt/nas/media on Linux. Mapped drives may not be visible to Docker Desktop.'],
+ nfs:['compose.nas-nfs.yaml','NAS_HOST=192.168.1.10\nNAS_EXPORT=/volume1/Media','Enable NFSv4 on the NAS and allow the Docker daemon to access the read-only export.']
+ };
+ const update=()=>{const [file,env,note]=options[mode.value];guide.replaceChildren(E('p',{},note),E('p',{},'Add these example settings, replacing them with your own values, to your private .env file:'),E('pre',{},env),E('p',{},'Run from the HomeFlix repository:'),E('pre',{},'docker compose -f compose.yaml -f '+file+' up -d --build'),E('p',{},'Keep using this overlay in future Compose commands. Return after containers restart.'))};
+ mode.onchange=update;update();root.append(notice('NAS not attached','Choose a connection method.'),E('label',{},'Connection method',mode),guide);return root}
+ if(!nas.accessible){root.append(notice('NAS cannot be read',nas.error||'Check the mount and permissions.'));return root}
+ const dirs=nas.directories||[];root.append(E('div',{class:'notice'},E('strong',{},'NAS reachable in Jellyfin'),E('p',{},nas.path+' · '+dirs.length+' subfolder(s) shown, '+nas.fileCount+' file(s) at root.')));
+ if(!dirs.length&&!nas.fileCount)root.append(notice('Folder appears empty','Confirm this is the correct mounted share before scanning.'));
+ const folder=E('select',{},E('option',{value:nas.path},nas.path+' (entire share)'),dirs.map(x=>E('option',{value:x},x))),kind=E('select',{},E('option',{value:'movies'},'Movies'),E('option',{value:'tvshows'},'TV shows'),E('option',{value:'homevideos'},'Videos')),message=E('p',{class:'error'}),form=E('form',{class:'downloadform'},E('label',{},'Media folder',folder),E('label',{},'Library type',kind),E('button',{type:'submit',class:'primary'},'Add NAS library'),message);
+ form.onsubmit=async e=>{e.preventDefault();const b=$('button',form);b.disabled=true;try{const r=await api('add-library',{type:kind.value,path:folder.value});toast(r.existing?'Folder already added.':'NAS library added. Jellyfin is scanning.');if(g===generation)render()}catch(e){message.textContent=e.message;b.disabled=false}};
+ root.append(form,E('p',{},'For folders nested more deeply, add them in Jellyfin Dashboard → Libraries.'));return root
+}
 async function setup(g){
- if(!user.admin){app.replaceChildren(notice('Administrator access required','Only server administrators can configure services.'));return}
- const v=await api('services');if(g!==generation)return;
- const cards=v.map(s=>{
-  const status=s.connected?'Connected':s.reachable?(s.configured?'Check key':'Running'):'Unavailable';
-  const card=E('div',{class:'service-card'},E('div',{class:'service-head'},E('div',{},E('h3',{},s.name),E('p',{},s.role)),E('span',{class:'status '+(s.connected||s.reachable?'complete':'failed')},status)),E('p',{},E('a',{href:portUrl(s.port),target:'_blank',rel:'noopener noreferrer'},'Open '+s.name+' ↗')));
-  if(s.requiresKey){const field=E('input',{type:'password',placeholder:s.configured?'Replace saved API key':'Paste API key',autocomplete:'off'}),message=E('p',{class:'error'}),form=E('form',{class:'downloadform'},E('label',{},'API key',field),E('button',{type:'submit',class:'primary'},'Connect'),message);form.onsubmit=async e=>{e.preventDefault();if(!field.value.trim()){message.textContent='Enter a key.';return}try{await api('integration',{service:s.id,key:field.value.trim()});toast(s.name+' connected');render()}catch(e){message.textContent=e.message}};card.append(form);if(s.configured)card.append(button('Disconnect',async()=>{if(!confirm('Remove this integration key?'))return;try{await api('integration',{service:s.id,key:''});render()}catch(e){toast(e.message)}}))}
-  return card
- });
- app.replaceChildren(E('h1',{},'Server setup'),E('p',{},'All containers are installed together. Complete their first-run configuration once.'),E('div',{class:'setupsteps'},setupSteps.map(([title,desc])=>E('div',{class:'setupstep'},E('h3',{},title),E('p',{},desc)))),E('div',{class:'section-title'},E('h2',{},'Services'),button('Refresh status',render)),E('div',{class:'services'},cards));
+ if(!user.admin){app.replaceChildren(notice('Administrator access required','Only administrators can configure services.'));return}
+ const [v,progress,libs,nas]=await Promise.all([api('services'),api('onboarding'),api('libraries').catch(()=>[]),api('nas').catch(()=>({enabled:config.nasEnabled,accessible:false,error:'Jellyfin NAS check failed.'}))]);if(g!==generation)return;
+ const selected=setupSteps.find(s=>s[0]===wizardStep)||setupSteps.find(s=>!progress.steps[s[0]])||setupSteps[0];const [id,name,role,instructions,values]=selected;wizardStep=id;
+ const index=setupSteps.indexOf(selected),done=Object.values(progress.steps).filter(s=>s==='complete').length,skipped=Object.values(progress.steps).filter(s=>s==='skipped').length,service=v.find(x=>x.id===id);
+ const setStep=async status=>{try{await api('onboarding',{step:id,status});wizardStep=setupSteps[index+1]?.[0]||null;if(g===generation)render()}catch(e){toast(e.message)}};
+ const nav=E('div',{class:'wizard-nav'},setupSteps.map((s,i)=>E('button',{class:'wizard-tab '+(s[0]===id?'active':''),on:{click:()=>{wizardStep=s[0];render()}}},E('span',{class:'step-num'},progress.steps[s[0]]==='complete'?'✓':progress.steps[s[0]]==='skipped'?'–':i+1),E('span',{},s[1],E('small',{},progress.steps[s[0]]==='skipped'?'Skipped':s[2])))));
+ const detail=E('section',{class:'wizard-detail'},E('p',{class:'kicker'},'STEP '+(index+1)+' OF '+setupSteps.length),E('h2',{},name+' setup'),E('p',{},role),service?E('div',{class:'toolbar'},E('a',{href:id==='jellyfin'?jfUrl():portUrl(service.port),target:'_blank',rel:'noopener noreferrer'},'Open '+name+' ↗'),E('span',{class:'status '+(service.reachable?'complete':'failed')},service.reachable?'Running':'Unavailable')):null,E('ol',{class:'setup-instructions'},instructions.map(t=>E('li',{},t))));
+ if(values){const vals=[...values];if(['sonarr','radarr'].includes(id))vals.splice(2,0,['Download client port',String(v.find(s=>s.id==='qbittorrent')?.port||8081)]);detail.append(E('div',{class:'setup-values'},vals.map(([l,val])=>codeValue(l,val))))}
+ if(id==='jellyfin')detail.append(E('h3',{},'Local libraries'),E('p',{},'Add default storage-backed libraries with one click each.'),E('div',{class:'local-libraries'},[['movies','/data/media/movies'],['tvshows','/data/media/tv'],['homevideos','/data/media/videos']].map(([kind,path])=>libs.some(x=>x.paths.includes(path))?E('div',{class:'library-row'},codeValue(kind,path),E('span',{class:'status complete'},'Added')):libraryForm(kind,path,g))));
+ if(id==='nas')detail.append(nasPanel(nas,g),E('p',{},'Existing NAS libraries: '+(libs.filter(l=>l.paths.some(p=>p.startsWith('/nas/media'))).map(l=>l.name).join(', ')||'None')));
+ if(service?.requiresKey)detail.append(connectionCard(service,g));
+ const back=button('Previous',()=>{wizardStep=setupSteps[Math.max(0,index-1)][0];render()});back.disabled=index===0;
+ detail.append(E('div',{class:'wizard-actions'},back,button(['nas','bazarr'].includes(id)?'Skip optional step':'Do this later',()=>setStep('skipped')),button('Mark complete & continue',()=>setStep('complete'),'primary')));
+ app.replaceChildren(E('h1',{},'Set up HomeFlix'),E('p',{},'Create local accounts, connect services and add your media. Progress is remembered on this server.'),E('div',{class:'progress-summary'},E('strong',{},done+' of '+setupSteps.length+' completed'),E('span',{},skipped+' skipped'),E('progress',{value:done,max:setupSteps.length})),E('div',{class:'wizard-layout'},nav,detail),E('div',{class:'toolbar'},button('Refresh checks',render),button('Go to library',()=>setView('home'),'primary')),E('p',{},'Completion confirms your manual setup. Connected API keys prove connectivity, not that every provider or setting is correct.'));
 }
 async function requestDetail(x){
  const message=E('p',{class:'error'}),seasons=E('div',{class:'seasonchoices'}),checks=[],ack=E('input',{type:'checkbox',required:''}),submit=E('button',{class:'primary',type:'submit'},'Submit request'),form=E('form',{class:'downloadform'},seasons,E('label',{class:'check'},ack,'I confirm this title will be acquired only from authorized sources.'),submit,message);
@@ -63,4 +136,4 @@ async function detail(id){try{const i=await api('item/'+id);const info=E('div',{
 function sendProgress(action){if(!player||!playingItem)return;api('progress/'+playingItem.Id,{action,seconds:player.currentTime||0,paused:player.paused}).catch(()=>{})}
 function stopPlayer(){if(player){sendProgress('Stopped');player.pause();player.removeAttribute('src');player.load();player=null;playingItem=null}}
 function play(i){stopPlayer();playingItem=i;lastProgress=0;player=E('video',{controls:'',autoplay:'',playsinline:'',src:'/api/video/'+i.Id});player.addEventListener('loadedmetadata',()=>{const ticks=i.UserData?.PlaybackPositionTicks;if(ticks&&ticks/1e7<player.duration)player.currentTime=ticks/1e7;sendProgress('Playing')});player.addEventListener('timeupdate',()=>{if(Date.now()-lastProgress>15000){lastProgress=Date.now();sendProgress('Progress')}});player.addEventListener('pause',()=>sendProgress('Progress'));player.addEventListener('error',()=>toast('This format may require Jellyfin transcoding. Open the title in Jellyfin.'));show(E('div',{},E('h2',{},i.Name),player,E('p',{},'Direct playback uses the original video. For unsupported formats, subtitles or alternate audio, use Jellyfin.'),button('Open in Jellyfin',()=>window.open(jfUrl(i.Id),'_blank','noopener'))))}
-$('#close').onclick=()=>dlg.close();dlg.addEventListener('close',stopPlayer);document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>setView(b.dataset.view));$('#logout').onclick=async()=>{try{await api('logout',{})}finally{stopPlayer();loginScreen()}};window.addEventListener('hashchange',()=>{if(user&&location.hash.slice(1)!==current&&['home','movies','tv','videos','discover','jobs'].includes(location.hash.slice(1)))setView(location.hash.slice(1))});(async()=>{try{config=await api('config');await start()}catch{loginScreen()}})();
+$('#close').onclick=()=>dlg.close();dlg.addEventListener('close',stopPlayer);document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>setView(b.dataset.view));$('#logout').onclick=async()=>{try{await api('logout',{})}finally{stopPlayer();loginScreen()}};window.addEventListener('hashchange',()=>{if(user&&location.hash.slice(1)!==current&&['home','movies','tv','videos','discover','jobs','setup'].includes(location.hash.slice(1)))setView(location.hash.slice(1))});(async()=>{try{config=await api('config');await start()}catch{loginScreen()}})();

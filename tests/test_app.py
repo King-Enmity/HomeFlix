@@ -3,6 +3,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import build_opener, HTTPCookieProcessor, Request
 from urllib.error import HTTPError
+from urllib.parse import urlsplit,parse_qs
 from http.cookiejar import CookieJar
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import app
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 IID="a"*32
 class FakeJellyfin(BaseHTTPRequestHandler):
+    libraries=[]
     def log_message(self,*a): pass
     def reply(self,value,status=200):
         data=json.dumps(value).encode(); self.send_response(status); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -18,12 +20,24 @@ class FakeJellyfin(BaseHTTPRequestHandler):
             v=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if v["Pw"]!="secret": return self.reply({},401)
             self.reply({"AccessToken":"test","User":{"Id":"u1","Name":v["Username"],"Policy":{"IsAdministrator":v["Username"]=="admin"}}})
+        elif self.path.startswith("/Library/VirtualFolders?"):
+            params=parse_qs(urlsplit(self.path).query)
+            body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert body["LibraryOptions"]["SaveLocalMetadata"] is False
+            FakeJellyfin.libraries.append({"Name":params["name"][0],"CollectionType":params["collectionType"][0],"Locations":params["paths"]})
+            self.reply({},204)
         elif self.path=="/Library/Refresh": self.reply({},204)
         else:self.reply({},204)
     def do_GET(self):
         if self.path.startswith("/Items?"): self.reply({"Items":[{"Id":IID,"Name":"Example Film","Type":"Movie"}]})
         elif self.path.startswith("/Items/"+IID): self.reply({"Id":IID,"Name":"Example Film","Type":"Movie"})
         elif self.path.startswith("/UserItems/Resume"): self.reply({"Items":[]})
+        elif self.path=="/Library/VirtualFolders": self.reply(FakeJellyfin.libraries)
+        elif self.path.startswith("/Environment/DirectoryContents?"):
+            d=parse_qs(urlsplit(self.path).query)["path"][0]
+            if d=="/nas/media": self.reply([{"Name":"Movies","Path":"/nas/media/Movies","Type":"Directory"},{"Name":"TV","Path":"/nas/media/TV","Type":"Directory"},{"Name":"evil","Path":"/nas/media/../etc","Type":"Directory"}])
+            elif d in ("/nas/media/Movies","/nas/media/TV","/data/media/movies","/data/media/tv","/data/media/videos"):self.reply([])
+            else:self.reply({},404)
         else: self.reply({},404)
 
 class Integration(unittest.TestCase):
@@ -103,6 +117,41 @@ class Integration(unittest.TestCase):
                 self.assertEqual(r[0]["items"][0]["left"],40)
         finally:
             app.set_key("sonarr","");app.set_key("radarr","")
+    def test_onboarding_persistence_and_admin_gate(self):
+        self.login("viewer")
+        for endpoint in ("/api/onboarding","/api/libraries","/api/nas","/api/add-library"):
+            with self.assertRaises(HTTPError) as e:self.req(endpoint)
+            self.assertEqual(e.exception.code,403)
+        self.login()
+        self.assertTrue(self.req("/api/onboarding",{"step":"jellyfin","status":"complete"})["steps"]["jellyfin"]=="complete")
+        self.req("/api/onboarding",{"step":"nas","status":"skipped"})
+        self.req("/api/logout",{});self.login()
+        self.assertEqual(self.req("/api/onboarding")["steps"]["nas"],"skipped")
+        for step in app.SETUP_STEPS:self.req("/api/onboarding",{"step":step,"status":"complete"})
+        self.assertTrue(self.req("/api/onboarding")["finished"])
+        with self.assertRaises(HTTPError):self.req("/api/onboarding",{"step":"unknown","status":"complete"})
+        for step in app.SETUP_STEPS:self.req("/api/onboarding",{"step":step,"status":"pending"})
+    def test_nas_and_library_creation(self):
+        self.login()
+        FakeJellyfin.libraries=[]
+        with patch.object(app,"NAS_ENABLED",False):
+            self.assertFalse(self.req("/api/nas")["enabled"])
+            with self.assertRaises(HTTPError) as e:self.req("/api/add-library",{"type":"movies","path":"/nas/media/Movies"})
+            self.assertEqual(e.exception.code,400)
+        with patch.object(app,"NAS_ENABLED",True):
+            r=self.req("/api/nas")
+            self.assertTrue(r["accessible"])
+            self.assertEqual(r["directories"],["/nas/media/Movies","/nas/media/TV"])
+            for path in ("/etc","/nas/media/../etc","/nas/media/Movies/subdir"):
+                with self.assertRaises(HTTPError) as e:self.req("/api/add-library",{"type":"movies","path":path})
+                self.assertEqual(e.exception.code,400)
+            data={"type":"movies","path":"/nas/media/Movies"}
+            self.assertFalse(self.req("/api/add-library",data)["existing"])
+            self.assertTrue(self.req("/api/add-library",data)["existing"])
+            self.assertEqual(self.req("/api/libraries")[0]["paths"],["/nas/media/Movies"])
+            self.assertFalse(self.req("/api/add-library",{"type":"movies","path":"/data/media/movies"})["existing"])
+            self.assertEqual(len(self.req("/api/libraries")),2)
+        FakeJellyfin.libraries=[]
     def test_naming(self):
         folder,stem=app.media_folder("tv","Example Show",1,2)
         self.assertEqual(folder.name,"Season 01");self.assertEqual(stem,"Example Show S01E02")

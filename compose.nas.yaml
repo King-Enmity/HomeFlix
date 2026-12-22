@@ -1,0 +1,13 @@
+# Existing folder mounted on the Docker host. Enable alongside compose.yaml.
+services:
+  jellyfin:
+    volumes:
+      - type: bind
+        source: ${NAS_MEDIA_PATH:?Set NAS_MEDIA_PATH to an existing host-mounted media folder}
+        target: /nas/media
+        read_only: true
+        bind:
+          create_host_path: false
+  homeflix:
+    environment:
+      NAS_ENABLED: "true"

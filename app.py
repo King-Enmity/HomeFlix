@@ -26,7 +26,14 @@ SERVICES = {
     "qbittorrent": ("qBittorrent", "Download client", int(os.getenv("QBITTORRENT_PORT","8081")), None),
 }
 KEY_SERVICES = {"seerr","sonarr","radarr","prowlarr"}
+NAS_ENABLED = os.getenv("NAS_ENABLED","false").lower() == "true"
+NAS_ROOT = "/nas/media"
+SETUP_STEPS = ("jellyfin","nas","qbittorrent","sonarr","radarr","prowlarr","seerr","bazarr")
+LIBRARY_ROOTS = {"movies":"/data/media/movies","tvshows":"/data/media/tv","homevideos":"/data/media/videos"}
+LIBRARY_NAMES = {"movies":"Movies","tvshows":"TV Shows","homevideos":"Videos"}
+
 SETTINGS_LOCK = threading.Lock()
+LIBRARY_LOCK = threading.Lock()
 
 SESSIONS = {}
 LOCK = threading.Lock()
@@ -162,6 +169,69 @@ def init():
     with db() as c:
         c.execute("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, source TEXT, source_id TEXT, title TEXT, category TEXT, season INTEGER, episode INTEGER, status TEXT, message TEXT, created REAL)")
         c.execute("UPDATE jobs SET status='failed', message='Interrupted by restart; submit again.' WHERE status='downloading'")
+        c.execute("CREATE TABLE IF NOT EXISTS onboarding(step TEXT PRIMARY KEY,status TEXT NOT NULL)")
+
+def get_onboarding():
+    with db() as c:
+        rows=c.execute("SELECT step,status FROM onboarding").fetchall()
+    progress={r["step"]:r["status"] for r in rows if r["step"] in SETUP_STEPS}
+    return {"steps":progress,"finished":all(x in progress for x in SETUP_STEPS)}
+
+def save_onboarding(data):
+    step,status=data.get("step"),data.get("status")
+    if step not in SETUP_STEPS or status not in ("complete","skipped","pending"):
+        raise Invalid("Invalid setup step.")
+    with db() as c:
+        if status=="pending": c.execute("DELETE FROM onboarding WHERE step=?",(step,))
+        else: c.execute("INSERT INTO onboarding(step,status) VALUES(?,?) ON CONFLICT(step) DO UPDATE SET status=excluded.status",(step,status))
+    return get_onboarding()
+
+def list_libraries(session):
+    folders=jf("/Library/VirtualFolders",session)
+    if not isinstance(folders,list): raise Invalid("Could not read Jellyfin libraries.")
+    return [{"name":str(f.get("Name","")),"type":f.get("CollectionType"),"paths":[p for p in (f.get("Locations") or []) if isinstance(p,str)]} for f in folders if isinstance(f,dict)]
+
+def nas_status(session):
+    status={"enabled":NAS_ENABLED,"path":NAS_ROOT,"accessible":False,"directories":[],"fileCount":0}
+    if not NAS_ENABLED: return status
+    try:
+        entries=jf("/Environment/DirectoryContents",session,{"path":NAS_ROOT,"includeFiles":"true","includeDirectories":"true"})
+        if not isinstance(entries,list): raise Invalid("Invalid directory result.")
+        status["accessible"]=True
+        status["directories"]=sorted({e["Path"] for e in entries if e.get("Type")=="Directory" and valid_nas_path(e.get("Path")) and e.get("Path")!=NAS_ROOT})[:100]
+        status["fileCount"]=sum(e.get("Type")=="File" for e in entries)
+    except Exception: status["error"]="Jellyfin cannot read the NAS mount. Check the Docker overlay, share availability and permissions."
+    return status
+
+def valid_nas_path(path):
+    if not isinstance(path,str): return False
+    if path==NAS_ROOT: return True
+    if not path.startswith(NAS_ROOT+"/"): return False
+    suffix=path[len(NAS_ROOT)+1:]
+    return bool(suffix and suffix not in (".","..") and "/" not in suffix and "\\" not in suffix and all(ord(c)>=32 for c in suffix))
+
+def add_library(session, data):
+    with LIBRARY_LOCK: return _add_library(session,data)
+
+def _add_library(session, data):
+    kind=data.get("type"); path=data.get("path")
+    if not isinstance(kind,str) or kind not in LIBRARY_ROOTS: raise Invalid("Choose a valid library type.")
+    local=path==LIBRARY_ROOTS[kind]
+    if not local and (not NAS_ENABLED or not valid_nas_path(path)):
+        raise Invalid("Choose a supported local library or mounted NAS folder.")
+    # Verify the actual directory in Jellyfin, not the HomeFlix container.
+    entries=jf("/Environment/DirectoryContents",session,{"path":path,"includeFiles":"false","includeDirectories":"true"})
+    if not isinstance(entries,list): raise Invalid("Jellyfin could not read the folder.")
+    libraries=list_libraries(session)
+    if any(path in f["paths"] for f in libraries):
+        return {"ok":True,"existing":True}
+    name=LIBRARY_NAMES[kind] if local else "NAS "+LIBRARY_NAMES[kind]
+    if any(f["name"].casefold()==name.casefold() for f in libraries):
+        raise Invalid("A library with that name already exists. Add the folder through Jellyfin's Libraries settings.")
+    query=urlencode({"name":name,"collectionType":kind,"paths":path,"refreshLibrary":"true"})
+    payload=json.dumps({"LibraryOptions":{"SaveLocalMetadata":False}}).encode()
+    with open_url(BASE+"/Library/VirtualFolders?"+query,{**auth_header(session["token"],session["device"]),"Content-Type":"application/json"},payload,"POST"): pass
+    return {"ok":True,"existing":False}
 
 def archive_search(q):
     safe = re.sub(r'[^\w\s-]', ' ', q)[:120]
@@ -302,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         if not post and path in ("/","/app.js","/style.css"):
             file=STATIC/({"/":"index.html","/app.js":"app.js","/style.css":"style.css"}[path])
             return self.send(200,file.read_bytes(),{"/":"text/html; charset=utf-8","/app.js":"text/javascript; charset=utf-8","/style.css":"text/css; charset=utf-8"}[path])
-        if path=="/api/config" and not post: return self.send(200,{"port":PORT,"youtubeSearch":bool(YT_KEY),"youtubeDownload":YT_ENABLED,"seerrPort":int(os.getenv("SEERR_PORT","5055"))})
+        if path=="/api/config" and not post: return self.send(200,{"port":PORT,"youtubeSearch":bool(YT_KEY),"youtubeDownload":YT_ENABLED,"seerrPort":int(os.getenv("SEERR_PORT","5055")),"nasEnabled":NAS_ENABLED})
         if path=="/api/login" and post:
             v=self.body(); device=secrets.token_hex(16)
             response=get_json(BASE+"/Users/AuthenticateByName",headers=auth_header(device=device),data={"Username":str(v.get("username","")),"Pw":str(v.get("password",""))})
@@ -325,6 +395,12 @@ class Handler(BaseHTTPRequestHandler):
             if val("type") in ("Movie","Series","Video"): params["includeItemTypes"]=val("type")
             return self.send(200,jf("/Items",s,params))
         if path=="/api/resume" and not post: return self.send(200,jf("/UserItems/Resume",s,{"userId":s["user"],"limit":20,"mediaTypes":"Video"}))
+        if path in ("/api/onboarding","/api/libraries","/api/nas","/api/add-library"):
+            if not s["admin"]: return self.send(403,{"error":"Administrator only."})
+            if path=="/api/onboarding": return self.send(200,save_onboarding(self.body()) if post else get_onboarding())
+            if path=="/api/libraries" and not post: return self.send(200,list_libraries(s))
+            if path=="/api/nas" and not post: return self.send(200,nas_status(s))
+            if path=="/api/add-library" and post: return self.send(200,add_library(s,self.body()))
         if path in ("/api/services","/api/integration","/api/arr-queue","/api/request","/api/seasons"):
             if not s["admin"]: return self.send(403,{"error":"Administrator only."})
             if path=="/api/services" and not post:

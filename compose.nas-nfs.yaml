@@ -1,0 +1,20 @@
+# Direct NFSv4 read-only volume. Docker daemon must be allowed by the NAS export.
+services:
+  jellyfin:
+    volumes:
+      - type: volume
+        source: nas_nfs
+        target: /nas/media
+        read_only: true
+        volume:
+          nocopy: true
+  homeflix:
+    environment:
+      NAS_ENABLED: "true"
+volumes:
+  nas_nfs:
+    driver: local
+    driver_opts:
+      type: nfs
+      device: ":${NAS_EXPORT:?Set NAS_EXPORT}"
+      o: "addr=${NAS_HOST:?Set NAS_HOST},nfsvers=4,ro"
