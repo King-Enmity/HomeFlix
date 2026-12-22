@@ -12,6 +12,7 @@ from urllib.parse import urlsplit, urlencode, quote, parse_qs
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from http.cookies import SimpleCookie
+import stack_setup
 
 BASE = os.getenv("JELLYFIN_URL", "http://localhost:8096").rstrip("/")
 PORT = int(os.getenv("JELLYFIN_PORT", "8096"))
@@ -31,6 +32,7 @@ SERVICES = {
     "qbittorrent": ("qBittorrent", "Download client", int(os.getenv("QBITTORRENT_PORT","8081")), None),
 }
 KEY_SERVICES = {"seerr","sonarr","radarr","prowlarr"}
+HOST_STORAGE_ENABLED = os.getenv("HOST_STORAGE_ENABLED","false").lower() == "true"
 NAS_ENABLED = os.getenv("NAS_ENABLED","false").lower() == "true"
 NAS_ROOT = "/nas/media"
 SETUP_STEPS = ("jellyfin","nas","qbittorrent","sonarr","radarr","prowlarr","seerr","bazarr")
@@ -39,6 +41,7 @@ LIBRARY_NAMES = {"movies":"Movies","tvshows":"TV Shows","homevideos":"Videos"}
 
 SETTINGS_LOCK = threading.Lock()
 LIBRARY_LOCK = threading.Lock()
+STACK_LOCK = threading.Lock()
 
 SESSIONS = {}
 LOCK = threading.Lock()
@@ -75,7 +78,8 @@ def get_json(url, params=None, headers=None, data=None, method=None):
         data = json.dumps(data).encode()
         headers = {**(headers or {}), "Content-Type":"application/json"}
     with open_url(url, headers, data, method) as r:
-        return json.loads(r.read(12 * 1024 * 1024))
+        raw=r.read(12 * 1024 * 1024)
+        return json.loads(raw) if raw else {}
 
 
 def settings():
@@ -403,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
         if not post and path in ("/","/app.js","/style.css"):
             file=STATIC/({"/":"index.html","/app.js":"app.js","/style.css":"style.css"}[path])
             return self.send(200,file.read_bytes(),{"/":"text/html; charset=utf-8","/app.js":"text/javascript; charset=utf-8","/style.css":"text/css; charset=utf-8"}[path])
-        if path=="/api/config" and not post: return self.send(200,{"port":PORT,"youtubeSearch":bool(YT_KEY),"youtubeDownload":YT_ENABLED,"seerrPort":int(os.getenv("SEERR_PORT","5055")),"nasEnabled":NAS_ENABLED})
+        if path=="/api/config" and not post: return self.send(200,{"port":PORT,"youtubeSearch":bool(YT_KEY),"youtubeDownload":YT_ENABLED,"seerrPort":int(os.getenv("SEERR_PORT","5055")),"nasEnabled":NAS_ENABLED,"hostStorage":HOST_STORAGE_ENABLED})
         if path=="/api/login" and post:
             v=self.body(); device=secrets.token_hex(16)
             response=get_json(BASE+"/Users/AuthenticateByName",headers=auth_header(device=device),data={"Username":str(v.get("username","")),"Pw":str(v.get("password",""))})
@@ -426,6 +430,31 @@ class Handler(BaseHTTPRequestHandler):
             if val("type") in ("Movie","Series","Video"): params["includeItemTypes"]=val("type")
             return self.send(200,jf("/Items",s,params))
         if path=="/api/resume" and not post: return self.send(200,jf("/UserItems/Resume",s,{"userId":s["user"],"limit":20,"mediaTypes":"Video"}))
+        if path in ("/api/stack-options","/api/stack-configure"):
+            if not s["admin"]:return self.send(403,{"error":"Administrator only."})
+            if path=="/api/stack-options" and not post:
+                options={}
+                for name in stack_setup.ROOTS:
+                    try:options[name]=stack_setup.profiles(service_api,name)
+                    except Exception:options[name]=[]
+                return self.send(200,options)
+            if path=="/api/stack-configure" and post:
+                v=self.body()
+                if v.get("confirm") is not True:raise Invalid("Confirm the proposed folder and connection changes.")
+                for field in ("username","password","bazarrKey"):
+                    value=v.get(field,"")
+                    if not isinstance(value,str) or len(value)>512 or any(ord(c)<32 for c in value):raise Invalid("Invalid credentials.")
+                if not STACK_LOCK.acquire(blocking=False):raise Invalid("Setup is already running.")
+                try:
+                    result=stack_setup.configure(service_api,settings(),SERVICES["qbittorrent"][2],v,open_url)
+                    for kind,path in LIBRARY_ROOTS.items():
+                        try:
+                            added=add_library(s,{"type":kind,"path":path})
+                            result.append({"step":"Jellyfin "+LIBRARY_NAMES[kind],"status":"ok","message":"Folder already added." if added["existing"] else "Library added; scanning requested."})
+                        except Exception:
+                            result.append({"step":"Jellyfin "+LIBRARY_NAMES[kind],"status":"review","message":"Could not create automatically. Review Jellyfin libraries."})
+                    return self.send(200,result)
+                finally:STACK_LOCK.release()
         if path in ("/api/onboarding","/api/libraries","/api/nas","/api/add-library"):
             if not s["admin"]: return self.send(403,{"error":"Administrator only."})
             if path=="/api/onboarding": return self.send(200,save_onboarding(self.body()) if post else get_onboarding())

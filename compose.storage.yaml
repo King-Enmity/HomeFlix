@@ -1,0 +1,39 @@
+# Optional: put managed media/downloads on host-accessible directories.
+# Create and grant write access to both host directories before using this overlay.
+# Existing named-volume data is not migrated automatically.
+x-storage: &storage
+  - type: bind
+    source: ${HOMEFLIX_LIBRARY_PATH:?Set HOMEFLIX_LIBRARY_PATH}
+    target: /data/media
+    bind:
+      create_host_path: false
+  - type: bind
+    source: ${HOMEFLIX_DOWNLOAD_PATH:?Set HOMEFLIX_DOWNLOAD_PATH}
+    target: /data/downloads
+    bind:
+      create_host_path: false
+services:
+  storage-init:
+    volumes: *storage
+    # Only create managed directories; do not chown or chmod existing host files.
+    command: ["sh", "-ec", "for p in /data/media/movies /data/media/tv /data/media/videos /data/downloads/movies /data/downloads/tv /data/downloads/incomplete; do if [ ! -d \"$$p\" ]; then mkdir \"$$p\"; chown \"$$PUID:$$PGID\" \"$$p\" || echo Check host directory permissions; fi; done; chown \"$$PUID:$$PGID\" /state; chmod 700 /state; chown 1000:1000 /seerr"]
+  homeflix:
+    volumes: *storage
+    environment:
+      HOST_STORAGE_ENABLED: "true"
+  jellyfin:
+    volumes:
+      - type: bind
+        source: ${HOMEFLIX_LIBRARY_PATH:?Set HOMEFLIX_LIBRARY_PATH}
+        target: /data/media
+        read_only: true
+        bind:
+          create_host_path: false
+  sonarr:
+    volumes: *storage
+  radarr:
+    volumes: *storage
+  bazarr:
+    volumes: *storage
+  qbittorrent:
+    volumes: *storage
