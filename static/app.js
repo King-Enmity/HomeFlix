@@ -74,8 +74,8 @@ const setupSteps=[
  ['bazarr','Bazarr','Optional subtitles',[
   'Open Bazarr and enable authentication under Settings → General. Create local credentials.',
   'In Settings → Sonarr and Radarr, enter the internal hosts, ports and API keys. Test and Save.',
-  'Configure preferred subtitle languages and permitted providers. This step is optional.'
- ],[['Sonarr host / port','sonarr / 8989'],['Radarr host / port','radarr / 7878']]]
+  'For Jellyfin subtitle refresh, create a named API key (Bazarr) in Jellyfin Dashboard → API Keys. In Bazarr Settings → Integrations → Jellyfin, set Server URL to http://jellyfin:8096, paste the key, Test and Save. Never use localhost inside the container.'
+ ],[['Sonarr host / port','sonarr / 8989'],['Radarr host / port','radarr / 7878'],['Jellyfin URL','http://jellyfin:8096']]]
 ];
 function codeValue(label,value){return E('label',{class:'copy-value'},label,E('input',{readonly:'',value,'aria-label':label,on:{focus:e=>e.target.select()}}))}
 function connectionCard(s,g){

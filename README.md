@@ -274,6 +274,26 @@ YouTube discovery requires a YouTube Data API v3 key in YOUTUBE_API_KEY. YouTube
 
 MAX_DOWNLOAD_BYTES defaults to 5 GiB per file. The archive downloader enforces the limit while transferring; YouTube temporary streams may use additional disk space.
 
+## Repeatable development reset
+
+Use these scripts for a **clean initial setup test**. They stop the HomeFlix project, remove only its known application configuration volumes, and rebuild the stack. All accounts, API connections, setup progress, watch history and service settings in those volumes are erased. **The default reset preserves the HomeFlix data volume, NAS data and host media folders.** It also preserves .env, Git and any custom host paths.
+
+Windows PowerShell (from the repository):
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\reset-dev.ps1
+```
+
+Linux:
+```sh
+bash reset-dev.sh
+```
+
+Type RESET at the confirmation prompt. Use the same options as the prior deployment: `-Storage` or `--storage` for custom download/library paths; `-Nas smb` or `--nas smb` (alternatives bind, nfs) for the existing NAS overlay. If using both, pass both. Use `-NoStart` or `--no-start` to stop after removing configuration volumes.
+
+**Only if you want a completely empty Docker-managed media library and download storage**, add `-WipeMedia` (PowerShell) or `--wipe-media` (Linux). This requires typing RESET AND DELETE MEDIA and permanently deletes the HomeFlix Docker data volume. It never wipes NAS or ordinary host folders; if media is stored there it will still exist. Back up anything worth keeping. The scripts validate the Compose config first and remove only explicitly allowlisted HomeFlix-labeled volumes; they never use system prune, down -v or force volume removal.
+
+Bazarr Jellyfin integration: use `http://jellyfin:8096` rather than localhost. Create a dedicated Bazarr API key in Jellyfin Dashboard → API Keys, then paste it into Bazarr Settings → Integrations → Jellyfin. This optional integration refreshes Jellyfin after subtitles change. Use the new key after each configuration reset.
+
 ## Maintenance
 
 ```sh
